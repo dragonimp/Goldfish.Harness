@@ -206,7 +206,12 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
             runtime.Model,
             runtime.Headers,
             runtime.MaxOutputTokens);
-        var tools = await session.Scope.GetToolsAsync(session.Cwd, runtime, ct);
+        var contextForTurn = MergeContext(runtime.Context, promptMetadata.Context);
+        // A sender's credentials are never stored in the session or registry cache.
+        var tools = promptMetadata.SenderMcpServers.Count == 0
+            ? await session.Scope.GetToolsAsync(session.Cwd, runtime, ct)
+            : await HostToolRegistry.CreateAsync(session.Cwd, contextForTurn,
+                runtime.McpServers.Concat(promptMetadata.SenderMcpServers).ToArray(), ct);
         var skills = session.Scope.GetSkills(runtime.SkillsRoot);
         var runner = new GoldfishHarnessRunner(chatClient, tools, skillRegistry: skills);
         var agentInfo = new Goldfish.Harness.AgentInfo
@@ -218,7 +223,7 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
             SystemPrompt = runtime.SystemPrompt,
             // The AgentNode supplies a sanitized, runtime-scoped context.  Keep
             // it available to the Harness prompt builder as well as MCP tools.
-            ExtraData = MergeContext(runtime.Context, promptMetadata.Context)
+            ExtraData = contextForTurn
         };
         var reasoningOptions = new ReasoningOptions
         {
@@ -466,7 +471,7 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
         if (!parameters.TryGetProperty("_meta", out var meta) || meta.ValueKind != JsonValueKind.Object
             || !meta.TryGetProperty("agentfree", out var agentfree) || agentfree.ValueKind != JsonValueKind.Object)
             return new HostPromptMetadata(null, null, null, "local", null,
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), []);
         ReasoningStrategyKind? strategy = null;
         if (agentfree.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.Object)
             strategy = ParseStrategy(ReadString(reasoning, "strategy"));
@@ -477,7 +482,8 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
             ReadString(agentfree, "retryOfTurnId"),
             ReadString(agentfree, "source") ?? "local",
             strategy,
-            ReadStringMap(agentfree, "context"));
+            ReadStringMap(agentfree, "context"),
+            ReadMcpServers(agentfree, "senderMcpServers"));
     }
 
     private static ReasoningStrategyKind? ParseStrategy(string? value) => value?.Trim().ToLowerInvariant() switch
@@ -558,9 +564,9 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
         return result;
     }
 
-    private static IReadOnlyList<HostMcpServer> ReadMcpServers(JsonElement runtime)
+    private static IReadOnlyList<HostMcpServer> ReadMcpServers(JsonElement runtime, string propertyName = "mcpServers")
     {
-        if (!runtime.TryGetProperty("mcpServers", out var servers) || servers.ValueKind != JsonValueKind.Array)
+        if (!runtime.TryGetProperty(propertyName, out var servers) || servers.ValueKind != JsonValueKind.Array)
             return Array.Empty<HostMcpServer>();
         var result = new List<HostMcpServer>();
         foreach (var server in servers.EnumerateArray())
@@ -570,6 +576,7 @@ internal sealed class AcpHost(TextReader input, TextWriter output, TextWriter er
             var tools = server.TryGetProperty("tools", out var toolArray) && toolArray.ValueKind == JsonValueKind.Array
                 ? toolArray.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (tools.Contains("*")) tools.Clear();
             var overrides = ReadStringMap(server, "descriptionOverrides");
             result.Add(new HostMcpServer(url, ReadString(server, "token"), tools, overrides));
         }
@@ -585,7 +592,8 @@ internal sealed record HostPromptMetadata(
     string? RetryOfTurnId,
     string Source,
     ReasoningStrategyKind? Strategy,
-    IReadOnlyDictionary<string, string> Context);
+    IReadOnlyDictionary<string, string> Context,
+    IReadOnlyList<HostMcpServer> SenderMcpServers);
 
 internal sealed class HostRuntimeScope : IAsyncDisposable
 {
