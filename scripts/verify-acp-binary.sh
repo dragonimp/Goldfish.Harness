@@ -15,7 +15,12 @@ ORBIT_ACP_DLL="$ORBIT_ROOT/src/Orbit.Acp/bin/Release/net10.0/Goldfish.Acp.dll"
   echo "Orbit public ACP project is unavailable: $ORBIT_ACP_PROJECT" >&2
   exit 1
 }
-dotnet build "$ORBIT_ACP_PROJECT" -c Release >/dev/null
+if [[ -n "${ATLAS_BUILD_WORK:-}" ]]; then
+  dotnet build "$ORBIT_ACP_PROJECT" -c Release --artifacts-path "$ATLAS_BUILD_WORK/verify-orbit-acp"
+  ORBIT_ACP_DLL="$ATLAS_BUILD_WORK/verify-orbit-acp/bin/Orbit.Acp/release/Goldfish.Acp.dll"
+else
+  dotnet build "$ORBIT_ACP_PROJECT" -c Release
+fi
 [[ -f "$ORBIT_ACP_DLL" ]] || {
   echo "Orbit public ACP DLL is missing: $ORBIT_ACP_DLL" >&2
   exit 1

@@ -598,7 +598,6 @@ internal sealed record HostPromptMetadata(
 internal sealed class HostRuntimeScope : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, Task<IToolRegistry>> _toolRegistries = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ISkillRegistry> _skillRegistries = new(StringComparer.Ordinal);
     private readonly IHarnessRuntimeStore _runtimeStore;
 
     public HostRuntimeScope(string stateRoot, HarnessStateOptions options)
@@ -656,10 +655,11 @@ internal sealed class HostRuntimeScope : IAsyncDisposable
         }
     }
 
+    // Studio can replace skills between turns, even when the profile path stays the same.
     public ISkillRegistry? GetSkills(string? skillsRoot)
         => string.IsNullOrWhiteSpace(skillsRoot)
             ? null
-            : _skillRegistries.GetOrAdd(Path.GetFullPath(skillsRoot), root => new FileSystemSkillRegistry(root));
+            : new FileSystemSkillRegistry(Path.GetFullPath(skillsRoot));
 
     public async ValueTask DisposeAsync()
     {

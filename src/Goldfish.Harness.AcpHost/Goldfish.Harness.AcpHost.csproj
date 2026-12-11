@@ -11,6 +11,7 @@
     <OrbitAcpDll>$(OrbitRoot)/src/Orbit.Acp/bin/$(Configuration)/net10.0/Goldfish.Acp.dll</OrbitAcpDll>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Goldfish.Harness.Tests" />
     <ProjectReference Include="../Goldfish.Harness/Goldfish.Harness.csproj" />
     <Reference Include="Goldfish.Acp">
       <HintPath>$(OrbitAcpDll)</HintPath>
