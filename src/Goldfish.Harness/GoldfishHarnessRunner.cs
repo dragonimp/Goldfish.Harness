@@ -13,7 +13,10 @@ namespace Goldfish.Harness;
 public sealed class GoldfishHarnessRunner
 {
     private const int DefaultMaxHistoryMessages = 24;
-    private const int DefaultMaxReactSteps = 5;
+    private const int DefaultMaxReactSteps = 16;
+    private const string ReactBudgetNotice = "运行时已达到本轮推理轮次上限。";
+    private const string ReactBudgetSummaryInstruction =
+        "本轮运行时推理轮次已用完。仅根据已有工具结果总结，并明确区分已经核实的内容和仍未完成的查询。不要将运行时限制归因于用户。";
     private const int MaxToolResultChars = 20000;
     private static readonly JsonSerializerOptions ToolArgumentJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IChatClient _chatClient;
@@ -225,7 +228,7 @@ public sealed class GoldfishHarnessRunner
         }
         else
         {
-            messages.Add(new MsChatMessage(ChatRole.User, "请停止继续调用工具，基于已有观察给出最终回答。"));
+            MergeIntoLeadingSystemMessage(messages, ReactBudgetSummaryInstruction);
             var finalResponse = await _chatClient.GetResponseAsync(messages, BuildChatOptions(request, new Dictionary<string, ToolFunction>()), ct);
             result.Answer = NormalizeFinalAnswer(
                 CleanFinalAnswer(ParseReactAction(finalResponse.Text ?? string.Empty).Answer ?? finalResponse.Text ?? string.Empty));
@@ -239,6 +242,7 @@ public sealed class GoldfishHarnessRunner
                 result.Answer = finalReflection.Answer;
                 result.Events.Add(GoldfishHarnessEvent.ReflectionCompleted(finalReflection));
             }
+            result.Answer = $"{ReactBudgetNotice}\n\n{result.Answer}";
         }
         if (plan is not null)
         {
@@ -549,7 +553,8 @@ public sealed class GoldfishHarnessRunner
         }
 
         await DrainSteersAsync(request, messages, _maxReactSteps + 1, ct);
-        messages.Add(new MsChatMessage(ChatRole.User, "请停止继续调用工具，基于已有观察给出最终回答。"));
+        MergeIntoLeadingSystemMessage(messages, ReactBudgetSummaryInstruction);
+        yield return GoldfishHarnessEvent.Text(_maxReactSteps + 1, ReactBudgetNotice + "\n\n");
         await foreach (var update in _chatClient.GetStreamingResponseAsync(messages, BuildChatOptions(request, new Dictionary<string, ToolFunction>()), ct))
         {
             foreach (var usage in update.Contents.OfType<UsageContent>())

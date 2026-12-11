@@ -599,6 +599,48 @@ public sealed class GoldfishHarnessRunnerTests
         Assert.Contains("通道最终答复校验", chatClient.Calls[1].Last().Text);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefaultReactBudget_AllowsSixteenRoundsAndAttributesExhaustionToRuntime(bool streaming)
+    {
+        const string toolResponse = """{"action":"tool","tool":"lookup","arguments":{}}""";
+        var chatClient = new QueueChatClient([.. Enumerable.Repeat(toolResponse, 16), "只完成了部分查询。"]);
+        var registry = new ToolRegistry();
+        registry.Register(new NamedRecordingTool("lookup"));
+        var runner = new GoldfishHarnessRunner(chatClient, registry, skillRegistry: null);
+        var request = new GoldfishHarnessRequest(
+            new AgentInfo { Id = "agent-1", Name = "Agent One", SystemPrompt = "查找资料" },
+            "session-1", "查找资料", new Microsoft.Extensions.AI.ChatMessage(ChatRole.User, "查找资料"), [],
+            ReasoningOptions: new ReasoningOptions { Strategy = ReasoningStrategyKind.ReAct, EnableReflexion = false });
+
+        var ct = TestContext.Current.CancellationToken;
+        if (streaming)
+        {
+            var events = new List<GoldfishHarnessEvent>();
+            await foreach (var ev in runner.StreamAsync(request, ct))
+            {
+                events.Add(ev);
+            }
+            Assert.Equal(16, events.Count(ev => ev.Kind == GoldfishEventKind.ToolResult));
+            Assert.Contains(events, ev => ev.Kind == GoldfishEventKind.TextDelta
+                && ev.Delta.StartsWith("运行时已达到本轮推理轮次上限。"));
+        }
+        else
+        {
+            var result = await runner.RunAsync(request, ct);
+            Assert.Equal(16, result.ToolCalls.Count);
+            Assert.StartsWith("运行时已达到本轮推理轮次上限。", result.Answer);
+        }
+
+        Assert.Equal(17, chatClient.Calls.Count);
+        var summaryMessages = chatClient.Calls[^1];
+        Assert.Equal(ChatRole.System, summaryMessages[0].Role);
+        Assert.Contains("本轮运行时推理轮次已用完", summaryMessages[0].Text);
+        Assert.DoesNotContain(summaryMessages, message =>
+            message.Role == ChatRole.User && message.Text.Contains("停止继续调用工具"));
+    }
+
     [Fact]
     public async Task RunAsync_RequiredToolWithoutSuccess_ReturnsSafeIncompleteResponse()
     {
