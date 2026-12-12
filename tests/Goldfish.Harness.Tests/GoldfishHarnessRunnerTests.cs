@@ -996,6 +996,50 @@ public sealed class GoldfishHarnessRunnerTests
         Assert.Contains("用户偏好单一 system", system.Content);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutomaticSkills_ReachFirstAnswerRequestWithoutToolCall(bool stream)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            foreach (var (name, autoLoad) in new[] { ("required", true), ("optional", false), ("excluded", true) })
+            {
+                var skill = directory.CreateSubdirectory(name);
+                File.WriteAllText(Path.Combine(skill.FullName, "SKILL.md"),
+                    $"---\nname: {name}\nauto-load: {autoLoad}\n---\n{name}-instruction");
+            }
+
+            var chat = new QueueChatClient("answer");
+            var runner = new GoldfishHarnessRunner(chat, new ToolRegistry(),
+                skillRegistry: new FileSystemSkillRegistry(directory.FullName));
+            var request = new GoldfishHarnessRequest(new AgentInfo { SystemPrompt = "base" },
+                "fresh-session", "question", new(ChatRole.User, "question"), [],
+                SkillOptions: new SkillOptions { AllowedSkills = new HashSet<string> { "required", "optional" } },
+                ReasoningOptions: new ReasoningOptions { Strategy = ReasoningStrategyKind.ReAct });
+
+            var token = TestContext.Current.CancellationToken;
+            if (stream)
+            {
+                await foreach (var _ in runner.StreamAsync(request, token)) { }
+            }
+            else
+            {
+                await runner.RunAsync(request, token);
+            }
+
+            var prompt = Assert.Single(chat.Calls)[0].Text;
+            Assert.Contains("required-instruction", prompt);
+            Assert.DoesNotContain("optional-instruction", prompt);
+            Assert.DoesNotContain("excluded-instruction", prompt);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task SkillSessionStore_IsolatesLoadedSkillsBySession()
     {

@@ -24,6 +24,7 @@ public sealed record SkillMetadata
     public string Name { get; init; } = string.Empty;
     public string Description { get; init; } = string.Empty;
     public string? Version { get; init; }
+    public bool AutoLoad { get; init; }
     public IReadOnlyList<string> AllowedTools { get; init; } = Array.Empty<string>();
     public string? SourcePath { get; init; }
 }
@@ -224,6 +225,7 @@ public sealed class FileSystemSkillRegistry : ISkillRegistry
                 Name = name.Trim(),
                 Description = description.Trim(),
                 Version = version?.Trim(),
+                AutoLoad = bool.TryParse(GetValue(values, "auto-load"), out var autoLoad) && autoLoad,
                 AllowedTools = allowedTools,
                 SourcePath = path
             },

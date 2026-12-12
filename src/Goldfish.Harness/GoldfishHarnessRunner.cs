@@ -63,6 +63,7 @@ public sealed class GoldfishHarnessRunner
         var skillOptions = request.SkillOptions ?? SkillOptions.Default;
         var reasoningSelection = await SelectReasoningStrategyAsync(request, ct);
         var skillState = new SkillRuntimeState(skillOptions);
+        LoadAutomaticSkills(skillState, skillOptions);
         await RestoreSessionSkillsAsync(request, skillState, skillOptions, ct);
         var internalTools = BuildInternalTools(request, skillState, skillOptions);
         var toolFunctions = BuildToolFunctions(BuildEffectiveTools(_toolRegistry.GetAll(), internalTools, skillState, skillOptions));
@@ -279,6 +280,7 @@ public sealed class GoldfishHarnessRunner
         var skillOptions = request.SkillOptions ?? SkillOptions.Default;
         var reasoningSelection = await SelectReasoningStrategyAsync(request, ct);
         var skillState = new SkillRuntimeState(skillOptions);
+        LoadAutomaticSkills(skillState, skillOptions);
         await RestoreSessionSkillsAsync(request, skillState, skillOptions, ct);
         var internalTools = BuildInternalTools(request, skillState, skillOptions);
         var toolFunctions = BuildToolFunctions(BuildEffectiveTools(_toolRegistry.GetAll(), internalTools, skillState, skillOptions));
@@ -1442,6 +1444,26 @@ JSON 格式：
                 BuildSkillSessionKey(request)));
         }
         return tools;
+    }
+
+    private void LoadAutomaticSkills(SkillRuntimeState state, SkillOptions options)
+    {
+        if (_skillRegistry is null || !options.Enabled)
+            return;
+
+        foreach (var metadata in _skillRegistry.List().Where(skill => skill.AutoLoad)
+                     .OrderBy(skill => skill.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if ((options.AllowedSkills.Count > 0 && !options.AllowedSkills.Contains(metadata.Name))
+                || !state.CanLoad(metadata.Name))
+                continue;
+
+            if (_skillRegistry.Load(metadata.Name) is { } skill)
+            {
+                state.MarkLoaded(skill);
+                _logger.LogInformation("Automatically loaded skill {SkillName}", metadata.Name);
+            }
+        }
     }
 
     private async Task RestoreSessionSkillsAsync(

@@ -290,3 +290,11 @@ permission.
 All system-level context is merged into the single leading `system` message.
 The harness must not append additional `system` messages after user, assistant,
 or tool messages.
+
+### Automatically loaded skills
+
+Add `auto-load: true` to the front matter of a bound `SKILL.md` package to
+include its instructions on the first turn of a new session. For the ACP host,
+the registry comes from the agent's Studio profile. Automatic skills count
+toward the configured skill limit and respect the skill allowlist. Other
+packages remain available through the skill index and load tools.
