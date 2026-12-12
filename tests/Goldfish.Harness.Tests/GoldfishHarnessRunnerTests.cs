@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Goldfish.Harness;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
@@ -1111,6 +1112,61 @@ public sealed class GoldfishHarnessRunnerTests
         Assert.Equal("recording.tool", auditRecord.ToolId);
         Assert.True(auditRecord.IsError);
         Assert.False(string.IsNullOrWhiteSpace(auditRecord.ArgumentsHash));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OversizedToolJson_PreservesWholeRowsAndReportsOmissions(bool bareArray)
+    {
+        var rows = new JsonArray(Enumerable.Range(0, 100)
+            .Select(id => (JsonNode)new JsonObject { ["id"] = id, ["name"] = new string('中', 300) })
+            .ToArray());
+        JsonNode result = bareArray ? rows : new JsonObject
+        {
+            ["items"] = rows,
+            ["total"] = 200,
+            ["page"] = 2,
+            ["pageSize"] = 100,
+            ["nextCursor"] = "existing-cursor",
+            ["truncated"] = false
+        };
+        var output = CompactObservation(result.ToJsonString());
+        Assert.True(output.Length <= 20000);
+        using var json = JsonDocument.Parse(output);
+        var root = json.RootElement;
+        Assert.True(root.GetProperty("runtimeTruncated").GetBoolean());
+        var data = root.GetProperty("data");
+        var retained = bareArray ? data : data.GetProperty("items");
+        Assert.InRange(retained.GetArrayLength(), 1, 99);
+        Assert.Equal(100 - retained.GetArrayLength(), root.GetProperty("omittedItems").GetInt32());
+        foreach (var (row, index) in retained.EnumerateArray().Select((row, index) => (row, index)))
+        {
+            Assert.Equal(index, row.GetProperty("id").GetInt32());
+            Assert.Equal(300, row.GetProperty("name").GetString()!.Length);
+        }
+        if (!bareArray)
+        {
+            Assert.Equal(200, data.GetProperty("total").GetInt32());
+            Assert.Equal(2, data.GetProperty("page").GetInt32());
+            Assert.Equal("existing-cursor", data.GetProperty("nextCursor").GetString());
+            Assert.False(data.GetProperty("truncated").GetBoolean());
+        }
+        Assert.Equal(output, CompactObservation(output));
+    }
+
+    [Fact]
+    public void ToolJson_CompactsWhitespaceAndUnicodeWithoutChangingValues()
+    {
+        var output = CompactObservation("""{ "name": "\u4e2d", "empty": null, "total": 0, "ok": false }""");
+        Assert.Equal("""{"name":"中","empty":null,"total":0,"ok":false}""", output);
+    }
+
+    private static string CompactObservation(string value)
+    {
+        var method = typeof(GoldfishHarnessRunner).GetMethod(
+            "CompactToolResult", BindingFlags.Static | BindingFlags.NonPublic);
+        return Assert.IsType<string>(method!.Invoke(null, [value]));
     }
 
     [Fact]
