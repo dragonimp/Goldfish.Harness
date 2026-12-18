@@ -6,6 +6,7 @@ namespace Goldfish.Harness;
 public sealed class GoldfishSessionHistoryStore
 {
     private const int MaxMessagesPerSession = 100;
+    private const long MaxHistoryFileBytes = 8 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _sessionsDir;
     private readonly ConcurrentDictionary<string, ReasoningStrategySelection> _reasoningSelections = new(StringComparer.Ordinal);
@@ -28,15 +29,16 @@ public sealed class GoldfishSessionHistoryStore
     {
         var path = GetPath(sessionId);
         if (!File.Exists(path)) return [];
-        try
+        await using var stream = File.OpenRead(path);
+        EnsureSize(stream.Length);
+        var history = new Queue<ChatMessage>();
+        await foreach (var message in JsonSerializer.DeserializeAsyncEnumerable<ChatMessage>(stream, JsonOptions))
         {
-            var json = await File.ReadAllTextAsync(path);
-            return JsonSerializer.Deserialize<List<ChatMessage>>(json, JsonOptions) ?? [];
+            if (message is null) continue;
+            if (history.Count == MaxMessagesPerSession) history.Dequeue();
+            history.Enqueue(message);
         }
-        catch
-        {
-            return [];
-        }
+        return history.ToList();
     }
 
     public async Task AppendTurnAsync(string sessionId, string userText, string assistantText)
@@ -49,7 +51,22 @@ public sealed class GoldfishSessionHistoryStore
             history = history.Skip(history.Count - MaxMessagesPerSession).ToList();
         }
 
-        await File.WriteAllTextAsync(GetPath(sessionId), JsonSerializer.Serialize(history, JsonOptions));
+        EnsureSize(history.Sum(message => (long)message.Content.Length));
+        var path = GetPath(sessionId);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await JsonSerializer.SerializeAsync(stream, history, JsonOptions);
+                EnsureSize(stream.Length);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     public ReasoningStrategySelection? GetReasoningSelection(string sessionId)
@@ -69,6 +86,12 @@ public sealed class GoldfishSessionHistoryStore
         var path = GetPath(sessionId);
         if (File.Exists(path)) File.Delete(path);
         return Task.CompletedTask;
+    }
+
+    private static void EnsureSize(long length)
+    {
+        if (length > MaxHistoryFileBytes)
+            throw new InvalidDataException($"Runtime protocol frame exceeded the {MaxHistoryFileBytes} size limit. Read or return large data in smaller pages.");
     }
 
     private string GetPath(string sessionId)
